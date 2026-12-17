@@ -30,7 +30,7 @@ jobs:
           set -euo pipefail
           docker run -d --name story-api-ci -p 127.0.0.1:8080:8080 story-branches:ci
           trap 'docker logs story-api-ci; docker rm -f -v story-api-ci' EXIT
-          curl --retry 10 --retry-connrefused --retry-delay 1 --max-time 3 --fail --silent --show-error http://127.0.0.1:8080/health
+          curl --retry 10 --retry-all-errors --retry-delay 1 --max-time 3 --fail --silent --show-error http://127.0.0.1:8080/health
 
   pages:
     name: Deploy OpenAPI to Pages
