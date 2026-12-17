@@ -1,0 +1,88 @@
+name: Server CI/CD
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: API tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: npm test
+
+  container:
+    name: Docker smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: docker build -t story-branches:ci .
+      - name: Start container and call health endpoint
+        run: |
+          set -euo pipefail
+          docker run -d --name story-api-ci -p 127.0.0.1:8080:8080 story-branches:ci
+          trap 'docker logs story-api-ci; docker rm -f -v story-api-ci' EXIT
+          curl --retry 10 --retry-connrefused --retry-delay 1 --max-time 3 --fail --silent --show-error http://127.0.0.1:8080/health
+
+  pages:
+    name: Deploy OpenAPI to Pages
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [tests, container]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: server-pages
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: docs
+      - uses: actions/deploy-pages@v4
+        id: deployment
+
+  image:
+    name: Push image to GHCR
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [tests, container]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: server-image
+    steps:
+      - uses: actions/checkout@v6
+      - name: Determine image name
+        id: image
+        run: |
+          echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          echo "origin=https://${GITHUB_REPOSITORY_OWNER,,}.github.io" >> "$GITHUB_OUTPUT"
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build, tag and publish
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          UI_ORIGIN: ${{ steps.image.outputs.origin }}
+        run: |
+          docker build --build-arg "UI_ORIGIN=$UI_ORIGIN" \
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            -t "$IMAGE:${GITHUB_SHA}" -t "$IMAGE:latest" .
+          docker push "$IMAGE:${GITHUB_SHA}"
+          docker push "$IMAGE:latest"
